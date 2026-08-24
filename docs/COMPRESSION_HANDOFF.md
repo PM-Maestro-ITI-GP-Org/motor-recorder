@@ -3,8 +3,9 @@
 **Description.** Wires [impress](https://github.com/maxmaster55/impress)
 (OpenZL-based compression: C++/C/Python/CLI) into the motor-data pipeline so
 recordings are compressed on the RPi before they leave it, and decompressed
-wherever they're read back — the GUI's download path and, eventually, the AI
-repo's training data path. Written 2026-08-24.
+wherever they're read back — the GUI's download path and the AI repo's
+training data path. Written 2026-08-24, updated same day once the AI-repo
+side landed.
 
 ## Why
 
@@ -60,7 +61,7 @@ format touches all three once fully wired.
 
 ## What's done (this session)
 
-Both are **local commits, not pushed** — nothing has left this machine.
+All three are **local commits, not pushed** — nothing has left this machine.
 
 1. **`motor-recorder`** (`~/data/proj/motor-recorder`, commit `a511378`).
    `upload_thread()` now compresses `job->path` with
@@ -98,6 +99,34 @@ Both are **local commits, not pushed** — nothing has left this machine.
    (`mqtt_client_publish_stop_metadata`'s `"url"` field, confirmed to carry
    the `.zl` suffix once the recorder change is in place).
 
+3. **`AI`** (`~/data/proj/AI`, branch `new_pipeline`, commit `4e6019d`, on top
+   of the collaborator's `e5157a7`). `load_file()` in
+   `host_pipeline/data_building.ipynb` (edited via `nbformat`, not by hand —
+   `build_features_rig.py` asserts the notebook has exactly 7 code cells)
+   now decompresses a `.csv.zl` path with `impress.decompress()` into an
+   in-memory buffer before `pd.read_csv`, falling through to the existing
+   `pd.read_csv(path)` for `.csv`/`.csv.gz`. `impress` is imported inside
+   that branch only — a gzip-only run (every real run today, since no `.zl`
+   recordings exist on the server yet) never needs it installed, and nothing
+   was added to `requirements.txt` or either CI workflow. The manifest
+   builder's extension filter and its session-name stem computation both
+   also now recognize `.zl`, mirroring the existing `.gz` handling exactly
+   (same silent-skip failure mode the `.gz` support was added to fix).
+   `data/README.md` and `docs/mlops.md` updated to document the new format
+   alongside gzip.
+
+   **Verified:** the decompression branch itself — compressed a CSV with
+   `impress.compress`, ran it through the literal code now in `load_file`,
+   confirmed the resulting dataframe matches the uncompressed original
+   exactly (`pandas.DataFrame.equals`). Also re-verified the manifest
+   filter/stem logic against `.csv`, `.csv.gz`, `.csv.zl`, and a
+   mixed-case name. **Not verified:** this repo's own test suite (`pytest
+   MLops/tests`, the parity/smoke CI jobs) doesn't exercise the `.zl` branch
+   at all — the synthetic data those generate is always plain `.csv`. No
+   real `.csv.zl` file has been through the actual notebook end to end,
+   because none exists on the data server yet (that needs the recorder
+   change above, on hardware, first).
+
 ## What's deliberately not done
 
 - **`qnx-yocto`** — no recipe added, on explicit instruction this session.
@@ -113,48 +142,46 @@ Both are **local commits, not pushed** — nothing has left this machine.
   `impress` to `motor-recorder`'s `DEPENDS` and pass
   `IMPRESS_INCDIR`/`IMPRESS_LIBDIR` in its `EXTRA_OEMAKE`, same as the
   existing `MOTOR_HEADERS`/`MQTT_INCDIR`/`MQTT_LIBDIR` lines.
-- **`AI` repo** — untouched, because a collaborator is actively pushing to
-  `new_pipeline` right now (see below); editing it live risked colliding
-  with in-progress work. The integration point, for whoever picks this up:
-  - `data/README.md` documents recordings as `.csv.gz`, decompressed by
-    pandas automatically on extension. Switching the *source* format to
-    impress (`.csv.zl`) means pandas' automatic decompression no longer
-    applies — `.zl` isn't a format pandas knows. The load path (wherever
-    `load_file` / `pd.read_csv` is called against `data/rig/**/*.csv.gz` —
-    grep `host_pipeline/` and `MLops/` on `new_pipeline` for `load_file` and
-    `read_csv`) needs an explicit `impress_decompress_file` (or the
-    `impress-compress decompress` CLI, or the Python package —
-    `pip install -e .` against `~/data/proj/impress`) step before the
-    pandas read, OR the raw recordings need to be gzip'd *again* downstream
-    of impress for now, which defeats the purpose and isn't recommended.
-  - Simplest sequencing that avoids fighting the collaborator's branch: land
-    the recorder + GUI changes above (this session's work) and get them
-    live first, so `.csv.zl` starts accumulating on the data server
-    alongside old `.csv.gz`. The AI-repo change can follow as its own
-    PR against `new_pipeline` once things have settled, handling both
-    extensions during the transition (existing `.csv.gz` recordings don't
-    need to be reprocessed).
+- **`impress` in `AI`'s `requirements.txt` / CI** — deliberately not added.
+  It's only imported inside `load_file`'s new branch, so nothing installs it
+  today and neither CI workflow changed. Wiring it in for real (installing
+  impress — and OpenZL, which its CMake build fetches — on the runner) is a
+  separate decision, and this session's collaborator was, the same day,
+  actively fighting that exact runner's disk space (`No space left on
+  device` mid-extraction, see `258ce42`). Adding a new native build to that
+  runner belongs to whoever owns that fight, not folded in silently here.
 
-## Live collaborator — check before touching `AI`
+## Collaborator on `new_pipeline`
 
-`new_pipeline` had three commits today (2026-08-24) from `abdelrahmankhaled14`,
-the most recent about an hour before this doc was written — mid-fix on a CI
-disk-space failure and a stale-cache bug that silently undercounted
-recordings (42 vs the correct 75). Re-check `git log origin/new_pipeline`
-before doing anything there; this session did not push or branch from it.
+`new_pipeline` is the branch this project actually works on — not a
+bystander branch. As of this update it had five commits today (2026-08-24)
+from `abdelrahmankhaled14`, the most recent (`e5157a7`) shortly before the
+AI-repo commit above was made on top of it: three about a CI disk-space
+failure and a stale-cache bug that silently undercounted recordings (42 vs
+the correct 75), two more hardening CI further. This session's commit
+(`4e6019d`) sits on top of `e5157a7` — fetched and reset to it first, not
+built on a stale base. Re-check `git log origin/new_pipeline` before doing
+anything further here; this session did not push.
 
 ## What's actually next
 
 1. Get a QNX SDP environment set up (or ask whoever has one) to build-verify
    `motor-recorder`'s change, and a Qt6 ≥ 6.5 environment for
    `motor_recorder_gui`'s.
-2. Decide whether to push the two local commits (`motor-recorder` `a511378`,
-   `data_collection` `4129b9b`) — not done automatically; needs an explicit
-   go-ahead per session, since both are shared repos.
+2. Decide whether to push the three local commits (`motor-recorder`
+   `a511378`, `data_collection` `4129b9b`, `AI` `4e6019d`) — not done
+   automatically; needs an explicit go-ahead per session, since all three are
+   shared repos, and `AI` specifically has someone else actively pushing to
+   the same branch.
 3. Add the `impress` Yocto recipe (see above) so the recorder change actually
    ships in an image build.
 4. On-hardware test: record something small, confirm `<name>.csv.zl` lands
    on the data server, confirm the GUI downloads and decompresses it back to
-   an identical CSV.
-5. Once stable, open the `AI`-repo change against `new_pipeline` (coordinate
-   with the collaborator above) to read `.csv.zl` alongside `.csv.gz`.
+   an identical CSV, and confirm `load_file` reads that same file correctly
+   once it's `dvc add`-ed. Nothing in the chain has touched a `.csv.zl` file
+   that came from the real recorder yet — every check so far compressed and
+   decompressed on the same machine.
+5. Once real `.csv.zl` recordings exist and the format is trusted, decide
+   whether to add `impress` to `AI`'s `requirements.txt` / CI runner (see
+   "deliberately not done" above) — coordinate with the runner's disk budget
+   first.
