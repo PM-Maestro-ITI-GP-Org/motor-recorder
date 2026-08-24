@@ -18,6 +18,7 @@
 #include "motor_wire.h"
 #include "motor_shm.h"
 #include "mqtt_client.h"
+#include "impress/c_api.h"
 
 #define POLL_TIMEOUT_MS   5
 #define ROW_BUF_SIZE      4096
@@ -982,6 +983,34 @@ static void *upload_thread(void *arg)
     upload_job_t *job = (upload_job_t *)arg;
     const char *upload_path = job->path;
 
+    /*
+     * Compress before the file ever touches the network -- the same bytes
+     * that would have been streamed to the server go through impress first,
+     * so bandwidth and the server's disk both see the compressed size, not
+     * the raw one. csv is the recorded rows' actual shape (OpenZL's
+     * column-aware codec, ~5x on this kind of table vs ~4x for generic zstd);
+     * see impress's README for the tradeoff.
+     *
+     * A failure here is not a reason to lose the recording: fall back to
+     * uploading job->path uncompressed, exactly as before this existed, and
+     * say why on stderr.
+     */
+    char compressed_path[sizeof(job->path) + 4];
+    bool compressed = false;
+    {
+        int n = snprintf(compressed_path, sizeof(compressed_path), "%s.zl", job->path);
+        char *err = NULL;
+        if (n > 0 && (size_t)n < sizeof(compressed_path) &&
+            impress_compress_file(job->path, compressed_path, "csv", 1, &err) == 0) {
+            upload_path = compressed_path;
+            compressed = true;
+        } else {
+            fprintf(stderr, "[cmd] compression failed, uploading uncompressed: %s\n",
+                    err ? err : "(no message)");
+        }
+        if (err) impress_free_error(err);
+    }
+
     struct stat st;
     long long local_size = 0;
     if (stat(upload_path, &st) == 0)
@@ -1263,6 +1292,8 @@ static void *upload_thread(void *arg)
                                       g_stop_stalled_ms);
 
 done:
+    if (compressed)
+        remove(compressed_path);
     free(job);
     pthread_mutex_lock(&g_upload_mutex);
     g_uploading = false;

@@ -15,7 +15,9 @@ not in this repository:
 ```sh
 make MOTOR_HEADERS=../motor_data_producer/QNX-SPI \
      MQTT_INCDIR=/opt/mosquitto/include \
-     MQTT_LIBDIR=/opt/mosquitto/lib
+     MQTT_LIBDIR=/opt/mosquitto/lib \
+     IMPRESS_INCDIR=/opt/impress/include \
+     IMPRESS_LIBDIR=/opt/impress/lib
 ```
 
 `motor_wire.h` and `motor_shm.h` come from the producer rather than being copied
@@ -24,8 +26,9 @@ a different copy than the producer was built with is a silent wrong answer
 rather than a link error.
 
 Under Yocto this is the `motor-recorder` recipe in `meta-qnx-guest`, which
-supplies all three paths from the sysroot and takes `libmosquitto` from the
-`mosquitto` recipe in the same layer.
+supplies all four paths from the sysroot and takes `libmosquitto` from the
+`mosquitto` recipe in the same layer. **`impress` does not have a recipe there
+yet** — see the note in "Known rough edges" below.
 
 ## Run
 
@@ -35,6 +38,25 @@ motor_recorder [-d <save_dir>]
 
 `save_dir` defaults to `/tmp`, which on the QNX guest is RAM — recordings meant
 to outlive a reboot want a path on the mounted data disk instead.
+
+## Compression
+
+Every upload runs through [impress](https://github.com/maxmaster55/impress)
+(`OPENZL_PROFILE=csv` equivalent, via `impress_compress_file`) before the bytes
+reach `ssh`: the `.csv` on disk is untouched, but the file that lands on the
+server is `<name>.csv.zl`, typically ~5x smaller than the raw CSV. Compression
+runs in `upload_thread`, right before the size that drives the progress bar and
+the SCP command are computed, so both already reflect the compressed size.
+
+If compression fails (missing/corrupt library, disk full for the temp `.zl`),
+the upload falls back to the original uncompressed `.csv` rather than losing
+the recording — the failure is only logged to stderr, not surfaced over MQTT,
+since the upload itself still succeeds.
+
+Downstream consumers of `<name>.csv.zl` need `impress_decompress_file` (or the
+`impress-compress decompress` CLI) to get back to CSV: the GUI's SCP download
+path and the AI repo's data-loading path. See the top-level integration
+handoff doc for the current state of both.
 
 ## Known rough edges
 
